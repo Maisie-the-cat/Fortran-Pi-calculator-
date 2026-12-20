@@ -40,7 +40,7 @@ else
 fi
 
 # --output writes the same digits to a file.
-tmp=$(mktemp)
+tmp=$(mktemp -u)
 trap 'rm -f "$tmp"' EXIT
 ./pi_parallel 1000 --quiet --output "$tmp"
 if [ "$(cat "$tmp")" = "$(cut -c1-1002 "$fixture")" ]; then
@@ -62,6 +62,35 @@ if ./pi_parallel --nonsense >/dev/null 2>&1; then
     fail=1
 else
     echo "ok: unknown option rejected"
+fi
+
+# digits=1, strict CLI, output overwrite protection.
+[ "$(./pi_parallel 1 --quiet)" = "3.1" ] && echo "ok: 1 digit" || { echo "FAIL: 1 digit"; fail=1; }
+for bad in "100 200" "--threads 0" "--threads 99999" "--threads +4" "+100" "100,"; do
+    if ./pi_parallel $bad --quiet >/dev/null 2>&1; then
+        echo "FAIL: accepted: $bad"; fail=1
+    else
+        echo "ok: rejected: $bad"
+    fi
+done
+echo existing > "$tmp"
+if ./pi_parallel 100 --quiet --output "$tmp" >/dev/null 2>&1; then
+    echo "FAIL: silent overwrite"; fail=1
+else
+    echo "ok: overwrite refused"
+fi
+./pi_parallel 100 --quiet --output "$tmp" --overwrite
+[ "$(cat "$tmp")" = "$(cut -c1-102 "$fixture")" ] && echo "ok: --overwrite" || { echo "FAIL: --overwrite"; fail=1; }
+if ./pi_parallel 100 --quiet --output /nonexistent-dir/pi.txt >/dev/null 2>&1; then
+    echo "FAIL: unwritable output accepted"; fail=1
+else
+    echo "ok: unwritable output rejected"
+fi
+# RAM cap refuses an absurd request without --force (cap permitting).
+if ./pi_parallel 1000000000 --quiet >/dev/null 2>&1; then
+    echo "note: 1e9 digits not refused (very large RAM?)"
+else
+    echo "ok: RAM cap refusal"
 fi
 
 exit $fail
