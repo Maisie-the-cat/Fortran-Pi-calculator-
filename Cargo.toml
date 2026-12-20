@@ -1,0 +1,27 @@
+[package]
+name = "pi-parallel"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0-only"
+description = "Parallel Chudnovsky pi calculator in Rust"
+
+[[bin]]
+name = "pi_parallel"
+path = "src/main.rs"
+
+[dependencies]
+# rug is a safe Rust interface to GMP. Using GMP (rather than a pure-Rust
+# bignum) keeps the large multiplications, square root, division and decimal
+# conversion at the same performance level as the previous Fortran version,
+# which also used GMP. Only the integer feature is enabled, so MPFR/MPC are
+# not required.
+rayon = "1.10.0"
+rug = { version = "1.26", default-features = false, features = ["integer"] }
+
+# Use the system GMP instead of building a vendored copy.
+gmp-mpfr-sys = { version = "1.6", default-features = false, features = ["use-system-libs"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
