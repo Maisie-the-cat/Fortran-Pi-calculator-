@@ -41,7 +41,7 @@ module gmp_iface
             type(mpz_t), intent(inout) :: x
         end subroutine
         subroutine mpz_set_ui(rop, op) bind(c, name='__gmpz_set_ui')
-            import :: mpz_t, c_int64_t
+            import :: mpz_t, c_long
             type(mpz_t), intent(inout) :: rop
             integer(c_long), intent(in), value :: op
         end subroutine
