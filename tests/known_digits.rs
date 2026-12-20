@@ -25,10 +25,20 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("pi-parallel-test-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        // create_dir (not create_dir_all): a collision with a stale
+        // directory must not silently reuse and then delete it.
+        for attempt in 0..100 {
+            let dir = std::env::temp_dir().join(format!(
+                "pi-parallel-test-{}-{nanos}-{attempt}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("creating temp dir: {e}"),
+            }
+        }
+        panic!("could not create a unique temp dir")
     }
 }
 impl Drop for TempDir {
@@ -55,7 +65,10 @@ fn serial_equals_parallel_above_threshold() {
     let parallel = compute_pi(100_000, 4).unwrap();
     let odd_threads = compute_pi(100_000, 3).unwrap();
     assert_eq!(serial.effective_threads(), 1);
-    assert_eq!(parallel.effective_threads(), 4);
+    assert_eq!(
+        parallel.effective_threads(),
+        4.min(pi_parallel::default_threads())
+    );
     assert_eq!(serial.text(), parallel.text());
     assert_eq!(serial.text(), odd_threads.text());
     let fixture = fixture();
@@ -147,16 +160,120 @@ fn cli_output_preflight_fails_before_computing() {
     // Nonexistent directory: must fail fast with a runtime error, not
     // after computing. (If it computed first this would still fail, so
     // also check the message names the preparation stage.)
+    let dir = TempDir::new();
+    let missing = dir.0.join("no-such-subdir/pi.txt");
     let output = Command::new(bin)
-        .args([
-            "1000000",
-            "--quiet",
-            "--output",
-            "/nonexistent-dir-pi-test/pi.txt",
-        ])
+        .args(["1000000", "--quiet", "--output"])
+        .arg(&missing)
         .output()
         .unwrap();
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("preparing"));
+}
+
+#[test]
+fn cli_digits_one_and_separator() {
+    let bin = env!("CARGO_BIN_EXE_pi_parallel");
+    let output = Command::new(bin)
+        .args(["--quiet", "--", "1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3.1\n");
+    // --help combined with other arguments is a usage error now.
+    for args in [
+        vec!["--force", "--help"],
+        vec!["--output", "--force"],
+        vec!["100", "--version"],
+    ] {
+        let output = Command::new(bin).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "args {args:?}");
+    }
+    // Control characters in echoed arguments are escaped.
+    let output = Command::new(bin).arg("--bogus\u{1b}[31m").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains('\u{1b}'), "raw escape leaked: {stderr}");
+}
+
+#[test]
+fn cli_output_directory_and_dangling_symlink_refused_at_preflight() {
+    let bin = env!("CARGO_BIN_EXE_pi_parallel");
+    let dir = TempDir::new();
+    // Directory target with --overwrite: refused in preparation.
+    let output = Command::new(bin)
+        .args(["100000", "--quiet", "--overwrite", "--output"])
+        .arg(&dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("preparing"));
+    // Dangling symlink without --overwrite: counts as existing.
+    #[cfg(unix)]
+    {
+        let link = dir.0.join("dangling.txt");
+        std::os::unix::fs::symlink(dir.0.join("no-such-target"), &link).unwrap();
+        let output = Command::new(bin)
+            .args(["100000", "--quiet", "--output"])
+            .arg(&link)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("preparing"));
+    }
+}
+
+#[test]
+fn cli_overwrite_preserves_permissions_without_special_bits() {
+    let bin = env!("CARGO_BIN_EXE_pi_parallel");
+    let dir = TempDir::new();
+    let out = dir.0.join("pi.txt");
+    std::fs::write(&out, "old\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o4600)).unwrap();
+    }
+    let status = Command::new(bin)
+        .args(["100", "--quiet", "--overwrite", "--output"])
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "0600 preserved, got {mode:o}");
+        assert_eq!(mode & 0o7000, 0, "special bits stripped, got {mode:o}");
+    }
+}
+
+#[test]
+fn cli_long_filename_and_non_utf8_path() {
+    let bin = env!("CARGO_BIN_EXE_pi_parallel");
+    let dir = TempDir::new();
+    // 250-byte filename: legal, and the short temp name must not refuse it.
+    let out = dir.0.join("a".repeat(250));
+    let status = Command::new(bin)
+        .args(["100", "--quiet", "--output"])
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(out.exists());
+    // Non-UTF-8 output path works via --output with OsString value.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_vec(vec![b'p', b'i', 0xff, b'.', b't', b'x', b't']);
+        let out2 = dir.0.join(&name);
+        let status = Command::new(bin)
+            .args(["100", "--quiet", "--output"])
+            .arg(&out2)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(out2.exists());
+    }
 }

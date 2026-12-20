@@ -27,8 +27,9 @@ with the Chudnovsky algorithm and parallel binary splitting.
                   (does not bypass the digit ceiling)
   --overwrite     allow --output to replace an existing file
   --quiet         suppress phase timings on stderr
-  --version       show version
-  --help          show this text";
+  --version       show version (must be used alone)
+  --help          show this text (must be used alone)
+  --              stop option parsing; following argument is DIGITS";
 
 #[derive(Debug)]
 struct Args {
@@ -66,6 +67,22 @@ fn runtime_err(message: impl Into<String>) -> Failure {
     }
 }
 
+/// Escape control characters in user-supplied text before echoing it
+/// to a terminal or log, so ANSI escapes/newlines cannot spoof output.
+fn sanitise(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                format!("\\u{{{:04x}}}", c as u32)
+                    .chars()
+                    .collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
 fn parse_args<I: Iterator<Item = OsString>>(args: I) -> Result<Parsed, Failure> {
     let mut parsed = Args {
         digits: 10_000,
@@ -77,20 +94,51 @@ fn parse_args<I: Iterator<Item = OsString>>(args: I) -> Result<Parsed, Failure> 
     };
     let mut seen_digits = false;
     let mut seen_threads = false;
+    let mut want_help = false;
+    let mut want_version = false;
+    let mut options_done = false;
     let mut iter = args.peekable();
     while let Some(arg) = iter.next() {
         // Non-UTF-8 arguments are only valid as an --output value, which
         // is consumed separately below; anything else is a clean error,
         // not a panic.
+        if options_done {
+            let text = arg
+                .to_str()
+                .ok_or_else(|| usage_err("digit count is not valid UTF-8"))?;
+            if seen_digits {
+                return Err(usage_err("digit count given more than once"));
+            }
+            seen_digits = true;
+            let n = parse_uint(text, "digit count")?;
+            if n == 0 || n > MAX_DIGITS {
+                return Err(usage_err(format!(
+                    "digit count must be 1-{MAX_DIGITS}, got {n}"
+                )));
+            }
+            parsed.digits = n;
+            continue;
+        }
         let Some(text) = arg.to_str() else {
             return Err(usage_err(format!(
                 "argument is not valid UTF-8: {}",
-                Path::new(&arg).display()
+                sanitise(&Path::new(&arg).display().to_string())
             )));
         };
         match text {
-            "--help" | "-h" => return Ok(Parsed::Help),
-            "--version" | "-V" => return Ok(Parsed::Version),
+            "--" => options_done = true,
+            "--help" | "-h" => {
+                if want_help {
+                    return Err(usage_err("--help given more than once"));
+                }
+                want_help = true;
+            }
+            "--version" | "-V" => {
+                if want_version {
+                    return Err(usage_err("--version given more than once"));
+                }
+                want_version = true;
+            }
             "--force" => set_flag(&mut parsed.force, "--force")?,
             "--overwrite" => set_flag(&mut parsed.overwrite, "--overwrite")?,
             "--quiet" => set_flag(&mut parsed.quiet, "--quiet")?,
@@ -103,6 +151,11 @@ fn parse_args<I: Iterator<Item = OsString>>(args: I) -> Result<Parsed, Failure> 
                     .ok_or_else(|| usage_err("--output needs a file argument"))?;
                 if value.is_empty() {
                     return Err(usage_err("--output file must not be empty"));
+                }
+                if value.to_str().is_some_and(|v| v.starts_with("--")) {
+                    return Err(usage_err(
+                        "--output value looks like an option; use --output=FILE for such names",
+                    ));
                 }
                 parsed.output = Some(PathBuf::from(value));
             }
@@ -129,7 +182,7 @@ fn parse_args<I: Iterator<Item = OsString>>(args: I) -> Result<Parsed, Failure> 
                 set_threads(&mut parsed, &mut seen_threads, &text["--threads=".len()..])?;
             }
             _ if text.starts_with('-') => {
-                return Err(usage_err(format!("unknown option: {text}")));
+                return Err(usage_err(format!("unknown option: {}", sanitise(text))));
             }
             _ => {
                 if seen_digits {
@@ -148,6 +201,23 @@ fn parse_args<I: Iterator<Item = OsString>>(args: I) -> Result<Parsed, Failure> 
     }
     if parsed.overwrite && parsed.output.is_none() {
         return Err(usage_err("--overwrite has no effect without --output"));
+    }
+    if want_help || want_version {
+        let combined = seen_digits
+            || seen_threads
+            || parsed.output.is_some()
+            || parsed.force
+            || parsed.overwrite
+            || parsed.quiet
+            || (want_help && want_version);
+        if combined {
+            return Err(usage_err("--help/--version must be used alone"));
+        }
+        return Ok(if want_help {
+            Parsed::Help
+        } else {
+            Parsed::Version
+        });
     }
     Ok(Parsed::Run(Box::new(parsed)))
 }
@@ -179,11 +249,12 @@ fn set_flag(flag: &mut bool, name: &str) -> Result<(), Failure> {
 fn parse_uint(text: &str, what: &str) -> Result<u64, Failure> {
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return Err(usage_err(format!(
-            "{what} must be a whole number, got '{text}'"
+            "{what} must be a whole number, got '{}'",
+            sanitise(text)
         )));
     }
     text.parse::<u64>()
-        .map_err(|_| usage_err(format!("{what} is too large: '{text}'")))
+        .map_err(|_| usage_err(format!("{what} is too large: '{}'", sanitise(text))))
 }
 
 /// An atomic output file prepared *before* computing, so unwritable
@@ -201,31 +272,47 @@ struct AtomicOutput {
 
 impl AtomicOutput {
     fn prepare(path: &Path, overwrite: bool) -> io::Result<Self> {
-        if path.exists() && !overwrite {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!(
-                    "{} already exists (use --overwrite to replace it)",
-                    path.display()
-                ),
-            ));
+        // symlink_metadata does not follow links: a dangling symlink
+        // counts as existing (it would otherwise fail only at commit),
+        // and a directory target is refused now, not after computing.
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{} is a directory", path.display()),
+                    ));
+                }
+                if !overwrite {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!(
+                            "{} already exists (use --overwrite to replace it)",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
-        let file_name = path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output has no file name"))?
-            .to_string_lossy()
-            .into_owned();
+        if path.file_name().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "output has no file name",
+            ));
+        }
+        // Short fixed temp name (not derived from the target name), so
+        // a legal 255-byte target filename is not falsely refused by
+        // the temp name exceeding the limit.
         let mut temp = None;
         for attempt in 0..100 {
-            let candidate = dir.join(format!(
-                ".{file_name}.partial.{}.{attempt}",
-                std::process::id()
-            ));
+            let candidate = dir.join(format!(".pi-partial.{}.{attempt}", std::process::id()));
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -245,14 +332,28 @@ impl AtomicOutput {
                 "could not create a temporary output file",
             )
         })?;
-        // Preserve the existing file's permissions when overwriting a
-        // regular file, so a 0600 result does not become world-readable.
-        // Ownership, ACLs, xattrs and hard-link identity are not preserved;
-        // a symlink target is replaced itself rather than followed.
+        // Preserve the existing file's permission bits when overwriting
+        // a regular file, so a 0600 result does not become
+        // world-readable. Failure is an error, not silent. Setuid,
+        // setgid and sticky bits are never carried over. Ownership,
+        // ACLs, xattrs and hard-link identity are not preserved; a
+        // symlink is replaced itself rather than followed.
         if overwrite {
             if let Ok(meta) = std::fs::symlink_metadata(path) {
                 if meta.is_file() {
-                    let _ = file.set_permissions(meta.permissions());
+                    let mut perms = meta.permissions();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        perms = std::fs::Permissions::from_mode(perms.mode() & 0o777);
+                    }
+                    if let Err(e) = file.set_permissions(perms) {
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(io::Error::new(
+                            e.kind(),
+                            format!("could not preserve permissions of {}: {e}", path.display()),
+                        ));
+                    }
                 }
             }
         }
@@ -286,7 +387,7 @@ impl AtomicOutput {
                     // Filesystems without hard links (FAT, some network
                     // mounts): fall back to rename after re-checking that
                     // the target still does not exist.
-                    if self.target.exists() {
+                    if std::fs::symlink_metadata(&self.target).is_ok() {
                         return Err(io::Error::new(
                             io::ErrorKind::AlreadyExists,
                             format!("{} already exists", self.target.display()),
@@ -337,6 +438,10 @@ fn hard_link_unsupported(e: &io::Error) -> bool {
 }
 
 fn run(args: Args) -> Result<(), Failure> {
+    // Total includes preflight, RAM-cap check, pool construction and
+    // output writing; the phase figures cover computation only, so
+    // they need not sum to the total.
+    let total = Instant::now();
     // Preflight the output before computing anything.
     let output = match &args.output {
         Some(path) => Some(
@@ -367,7 +472,6 @@ fn run(args: Args) -> Result<(), Failure> {
         }
     }
 
-    let total = Instant::now();
     let result = compute_pi(args.digits, args.threads).map_err(|e| runtime_err(e.to_string()))?;
     match output {
         Some(out) => {

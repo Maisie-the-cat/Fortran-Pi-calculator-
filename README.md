@@ -12,9 +12,11 @@ by this Rust version in December 2026. The repository name is historical.
   with the classic P/Q/T binary-splitting recurrence, 50 guard digits
   computed and truncated.
 - **Parallelism:** independent subtrees of the splitting tree run on a
-  [rayon](https://docs.rs/rayon) thread pool; the four large merge
-  multiplications near the root also run in parallel. Each task owns its
-  bignums outright — nothing is shared between threads.
+  [rayon](https://docs.rs/rayon) thread pool; merge multiplications
+  also run in parallel when operands exceed 256 Kibit (at any depth,
+  not only near the root). Each task owns its bignums outright;
+  parallel merge products only read the same operands concurrently,
+  which GMP permits — nothing is shared mutably.
 - **Bignums:** [rug](https://docs.rs/rug), a safe Rust interface to GMP,
   using the system GMP library. GMP was chosen over a pure-Rust bignum so
   the large multiplications, square root, division and decimal conversion
@@ -32,8 +34,9 @@ sudo apt-get install libgmp-dev   # Debian/Ubuntu
 cargo build --locked --release
 ```
 
-On macOS, `brew install gmp` provides GMP; that platform is not
-CI-tested. CI runs on Ubuntu 24.04 x86-64 and ARM64.
+On macOS, `brew install gmp` provides GMP; CI tests macOS 14 as well
+as Ubuntu 24.04 x86-64 and ARM64. Windows is untested (system GMP
+there is not straightforward).
 
 ## Usage
 
@@ -49,22 +52,31 @@ CI-tested. CI runs on Ubuntu 24.04 x86-64 and ARM64.
   stdout. The temporary file is created before computing, so unwritable
   paths fail immediately; the write is atomic (sync, then link/rename
   into place) and refuses to replace an existing file unless
-  `--overwrite` is given. Overwriting preserves the old file's
-  permissions but not ownership, ACLs, xattrs or hard-link identity,
-  and a symlink is replaced itself rather than followed.
+  `--overwrite` is given. Directory targets and dangling symlinks
+  are refused during preparation, before computing. Overwriting
+  preserves the old file's permission bits (never setuid/setgid/
+  sticky; failure to preserve is an error) but not ownership, ACLs,
+  xattrs or hard-link identity, and a symlink is replaced itself
+  rather than followed.
 - `--threads N` (or `--threads=N`) — worker threads, 1–1024 (default:
   available parallelism, capped at 1024). `--threads 1` is fully
   serial; runs under 50,000 digits are always serial, and larger runs
-  cap effective threads at roughly one per 25,000 digits. The timings
-  line reports the effective count.
+  cap effective threads at roughly one per 25,000 digits and at the
+  machine's actual parallelism, so `--threads 1024` on a 4-core
+  machine uses 4. The timings line reports the effective count.
 - `--force` — run even if the RAM-cap estimate refuses the size. By
   default a run whose estimated peak memory exceeds 40% of available
   memory is refused. Available memory is the smaller of host
-  `MemAvailable` (`/proc/meminfo`) and any cgroup limit. The estimate
-  is 8 MiB fixed + 2 MiB per effective thread + digits ×
-  (20 + 4·log₂(effective threads)) bytes; measured peak RSS at
-  1,000,000 digits was about 19 MiB against a 44 MiB estimate.
+  `MemAvailable` (`/proc/meminfo`) and the tightest cgroup limit on
+  the process's own cgroup path and its ancestors (v2 or v1), so a
+  nested container limit is honoured. The estimate is 4 MiB fixed +
+  512 KiB per effective thread + digits ×
+  (14 + 2·ceil(log₂(effective threads))) bytes — about 24 MiB at
+  1,000,000 digits on 4 threads, against about 19 MiB measured peak
+  RSS.
 - `--quiet` — suppress phase timings on stderr.
+- `--help` / `--version` — must be used alone. `--` stops option
+  parsing; the following argument is the digit count.
 
 Examples:
 
@@ -80,9 +92,11 @@ On the development VM (shared vCPUs, release build), 1,000,000 digits:
 | Threads | Splitting | Finalisation | Conversion | Total |
 |--------:|----------:|-------------:|-----------:|------:|
 | 1 | 0.43 s | 0.13 s | 0.11 s | 0.67 s |
-| 4 | 0.34 s | 0.13 s | 0.11 s | 0.59 s |
+| 4 | 0.32 s | 0.13 s | 0.11 s | 0.56 s |
 
-(Phase figures are rounded; totals include output writing.)
+(Phase figures are rounded and cover computation only; totals also
+include preflight, pool construction and output writing, so phases
+need not sum to the total. Peak RSS about 19 MiB.)
 
 Serial and parallel output are byte-identical. Finalisation (square
 root and division) and decimal conversion are single GMP calls and remain
@@ -90,22 +104,28 @@ serial, which bounds the parallel speedup at large digit counts.
 
 ## Verification
 
-`cargo test --release` runs:
+`cargo test --locked --release` runs:
 
 - known digits at 100 / 1,000 / 10,000 places against a fixture generated
   independently with mpmath;
 - serial vs parallel (4 and 3 threads) full-output equality at 100,000
   digits, above the serial threshold so the parallel paths genuinely run;
 - CLI rejection cases (including the digit ceiling), help/version,
-  atomic output / no-overwrite behaviour, output preflight failure,
-  and unit tests of the RAM-cap decision, effective-thread capping and
+  atomic output / no-overwrite behaviour, output preflight failure
+  (missing directory, directory target, dangling symlink),
+  permission preservation without special bits, long and non-UTF-8
+  output paths, digits=1, and unit tests of the RAM-cap decision,
+  cgroup parsing/nested limits, effective-thread capping and
   invalid-input errors. The RAM-cap test is deterministic: it checks
   the decision function directly rather than requesting a huge run.
 
-CI additionally runs `cargo fmt --check` and
-`cargo clippy --locked -- -D warnings`, a 100,000-digit smoke test
-checked against the fixture prefix, an ARM64 job, and a Rust 1.85
-MSRV job. Dependabot watches Cargo and GitHub Actions weekly.
+CI additionally runs `cargo fmt --check` (cargo fmt takes no
+`--locked` flag; every other cargo step uses it) and
+`cargo clippy --locked --release --all-targets -- -D warnings`, a
+100,000-digit smoke test checked against the fixture prefix, ARM64
+and macOS jobs, a Rust 1.85 MSRV job (clippy and tests), and
+`cargo audit` against the locked dependencies. Dependabot watches
+Cargo and GitHub Actions weekly.
 
 ## Limits
 
@@ -113,9 +133,9 @@ MSRV job. Dependabot watches Cargo and GitHub Actions weekly.
 - Guard-digit truncation is standard practice, not a formal proof.
 - The RAM cap is an estimate, not a guarantee; `--force` runs can still
   exhaust memory, and GMP aborts on allocation failure.
-- Linux (x86-64 and ARM64) is the tested platform. Elsewhere the RAM
-  cap may be unavailable, in which case a warning is printed even
-  with `--quiet`.
+- Linux (x86-64 and ARM64) and macOS are CI-tested; Windows is not.
+  Where available memory cannot be determined the RAM cap is not
+  applied and a warning is printed even with `--quiet`.
 
 ## Licence
 
