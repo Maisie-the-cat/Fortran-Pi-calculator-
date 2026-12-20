@@ -28,3 +28,5 @@ jobs:
           head -c 10002 /tmp/pi-100k.txt > /tmp/pi-prefix.txt
           printf '\n' >> /tmp/pi-prefix.txt
           cmp /tmp/pi-prefix.txt tests/pi_digits_10000.txt
+      - name: Sanitiser build
+        run: make sanitise

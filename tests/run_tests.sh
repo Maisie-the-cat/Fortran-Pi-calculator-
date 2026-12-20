@@ -66,13 +66,18 @@ fi
 
 # digits=1, strict CLI, output overwrite protection.
 [ "$(./pi_parallel 1 --quiet)" = "3.1" ] && echo "ok: 1 digit" || { echo "FAIL: 1 digit"; fail=1; }
-for bad in "100 200" "--threads 0" "--threads 99999" "--threads +4" "+100" "100,"; do
+for bad in "100 200" "--threads 0" "--threads 99999" "--threads 4294967297" "--threads +4" "+100" "100," "--force --force" "--quiet --quiet"; do
     if ./pi_parallel $bad --quiet >/dev/null 2>&1; then
         echo "FAIL: accepted: $bad"; fail=1
     else
         echo "ok: rejected: $bad"
     fi
 done
+if ./pi_parallel 100 --quiet --output '' >/dev/null 2>&1; then
+    echo "FAIL: empty --output accepted"; fail=1
+else
+    echo "ok: empty --output rejected"
+fi
 echo existing > "$tmp"
 if ./pi_parallel 100 --quiet --output "$tmp" >/dev/null 2>&1; then
     echo "FAIL: silent overwrite"; fail=1
@@ -86,11 +91,29 @@ if ./pi_parallel 100 --quiet --output /nonexistent-dir/pi.txt >/dev/null 2>&1; t
 else
     echo "ok: unwritable output rejected"
 fi
-# RAM cap refuses an absurd request without --force (cap permitting).
-if ./pi_parallel 1000000000 --quiet >/dev/null 2>&1; then
-    echo "note: 1e9 digits not refused (very large RAM?)"
+# RAM cap refusal is deterministic via a fake meminfo, so this can
+# never launch a huge run on a big-memory machine.
+fake_meminfo=$(mktemp)
+printf 'MemAvailable:       102400 kB\n' > "$fake_meminfo"
+if PI_PARALLEL_MEMINFO="$fake_meminfo" ./pi_parallel 1000000 --quiet >/dev/null 2>&1; then
+    echo "FAIL: RAM cap not refused with tiny fake meminfo"; fail=1
 else
-    echo "ok: RAM cap refusal"
+    echo "ok: RAM cap refusal (fake meminfo)"
+fi
+rm -f "$fake_meminfo"
+# Odd thread count and trailing newline.
+check 10000 3
+./pi_parallel 100 --quiet --output "$tmp" --overwrite
+if [ "$(tail -c 1 "$tmp" | od -An -tx1 | tr -d ' ')" = "0a" ]; then
+    echo "ok: trailing newline"
+else
+    echo "FAIL: trailing newline"; fail=1
+fi
+# Atomic overwrite: no .partial left behind.
+if ls "$tmp".partial.* >/dev/null 2>&1; then
+    echo "FAIL: partial file left behind"; fail=1
+else
+    echo "ok: no partial file left"
 fi
 
 exit $fail

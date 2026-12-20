@@ -1,4 +1,5 @@
 /pi_parallel
+/pi_parallel_san
 *.o
 *.mod
 pi.txt
