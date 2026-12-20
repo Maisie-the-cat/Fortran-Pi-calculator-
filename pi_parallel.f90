@@ -499,7 +499,7 @@ contains
         do j = 1, n
             if (text(j:j) < '0' .or. text(j:j) > '9') &
                 call die('invalid ' // what // ': ' // trim(text))
-            if (val > (huge(val) - 9_int64) / 10_int64) &
+            if (val > 922337203685477579_int64) &
                 call die(what // ' too large: ' // trim(text))
             val = val * 10_int64 + int(iachar(text(j:j)) - iachar('0'), int64)
         end do
