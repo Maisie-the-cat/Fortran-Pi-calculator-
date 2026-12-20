@@ -13,17 +13,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Install gfortran and GMP
+      - name: Install GMP
         run: |
           sudo apt-get update
-          sudo apt-get install -y gfortran libgmp-dev
-      - name: Build with warnings
-        run: make FFLAGS="-O2 -Wall -Wextra -Werror"
-      - name: Known-digit tests (serial and parallel)
-        run: make test
+          sudo apt-get install -y libgmp-dev
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Tests (known digits, serial vs parallel, CLI)
+        run: cargo test --release
       - name: Larger run smoke test
         run: |
-          ./pi_parallel 100000 --output /tmp/pi-100k.txt
+          cargo run --release --quiet -- 100000 --output /tmp/pi-100k.txt
           test "$(wc -c < /tmp/pi-100k.txt)" = "100003"
           head -c 10002 /tmp/pi-100k.txt > /tmp/pi-prefix.txt
           printf '\n' >> /tmp/pi-prefix.txt

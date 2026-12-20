@@ -1,4 +1,2 @@
-/pi_parallel
-*.o
-*.mod
-pi.txt
+/target
+*.partial.*

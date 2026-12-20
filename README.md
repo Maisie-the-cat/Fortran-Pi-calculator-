@@ -1,121 +1,97 @@
-# Parallel Pi Calculator
+# Parallel Pi Calculator (Rust)
 
-A Fortran program that computes π (pi) to a requested number of
-decimal places using the **Chudnovsky algorithm** with **binary
-splitting**, arbitrary-precision arithmetic from **GMP**, and
-**OpenMP tasks** for parallelism.
+Computes pi to a requested number of decimal places using the Chudnovsky
+algorithm with parallel binary splitting, written in Rust.
+
+This repository previously held a Fortran implementation; it was replaced
+by this Rust version in December 2026. The repository name is historical.
+
+## How it works
+
+- **Algorithm:** Chudnovsky series (about 14.18 digits per term) combined
+  with the classic P/Q/T binary-splitting recurrence, 50 guard digits
+  computed and truncated.
+- **Parallelism:** independent subtrees of the splitting tree run on a
+  [rayon](https://docs.rs/rayon) thread pool; the four large merge
+  multiplications near the root also run in parallel. Each task owns its
+  bignums outright — nothing is shared between threads.
+- **Bignums:** [rug](https://docs.rs/rug), a safe Rust interface to GMP,
+  using the system GMP library. GMP was chosen over a pure-Rust bignum so
+  the large multiplications, square root, division and decimal conversion
+  stay at the performance level of the previous Fortran version, which
+  also used GMP. Only rug's integer feature is enabled; MPFR/MPC are not
+  required.
+
+## Build
+
+Requires a Rust toolchain and the GMP development library:
+
+```bash
+sudo apt-get install libgmp-dev   # Debian/Ubuntu
+cargo build --release
+```
 
 ## Usage
 
-```sh
-make
-./pi_parallel                 # 10,000 decimal places (default)
-./pi_parallel 100000          # 100,000 decimal places
-./pi_parallel 1000000 --output pi.txt --threads 8
-OMP_NUM_THREADS=4 ./pi_parallel 50000
+```bash
+./target/release/pi_parallel [DIGITS] [--output FILE] [--threads N]
+                             [--force] [--overwrite] [--quiet]
 ```
 
-Digits are written to stdout (or `--output FILE`) as `3.1415...`;
-phase timings (binary splitting, square root + final division,
-decimal conversion) go to stderr. `--quiet` suppresses them.
+- `DIGITS` — decimal places to compute (default 10000).
+- `--output FILE` — write to a file instead of stdout. The write is
+  atomic (temporary file, sync, then link/rename into place) and refuses
+  to replace an existing file unless `--overwrite` is given.
+- `--threads N` — worker threads, 1–1024 (default: available
+  parallelism). `--threads 1` is fully serial.
+- `--force` — run even if the RAM-cap estimate refuses the size. By
+  default a run whose estimated peak memory exceeds 40% of available
+  memory (`/proc/meminfo`) is refused.
+- `--quiet` — suppress phase timings on stderr.
 
-| Option | Meaning |
-|--------|---------|
-| `digits` | Decimal places to compute (default 10,000) |
-| `--output FILE`, `-o FILE` | Write digits to FILE instead of stdout |
-| `--threads N` | OpenMP thread count (default: `OMP_NUM_THREADS` or core count) |
-| `--force` | Override the RAM-aware digit cap |
-| `--overwrite` | Replace an existing `--output` file (refused otherwise) |
-| `--quiet` | Suppress timings |
-| `--help`, `-h` | Usage text |
+Examples:
 
-## RAM-aware cap
-
-The program reads `MemAvailable` from `/proc/meminfo` and refuses
-digit counts estimated to need more than 40% of available memory,
-at a conservative estimate of 40+ bytes per digit (scaled up
-for very large requests) covering the
-P/Q/T tree, merge temporaries, the square root, the final division
-and decimal conversion. `--force` overrides the cap. On systems
-without `/proc/meminfo` a warning is printed and no cap is applied.
-
-Note that "as many digits as fit in RAM" is not the default: free
-memory is not the same as safely available memory, and a run that
-starts swapping or is OOM-killed produces nothing. Ask for the
-digit count you want; the cap is a guard rail, not a target.
-
-## Algorithm
-
-The Chudnovsky series converges at about **14.181647462 digits per
-term**. Binary splitting evaluates the series as a divide-and-conquer
-tree of (P, Q, T) triples:
-
-- leaf `a = 0`: `P = Q = 1`, `T = 13591409`
-- leaf `a > 0`: `P = (6a-5)(2a-1)(6a-1)`,
-  `Q = a³ · 640320³/24`, `T = (-1)^a · P · (13591409 + 545140134a)`
-- merge: `P = P₁P₂`, `Q = Q₁Q₂`, `T = Q₂T₁ + P₁T₂`
-
-Then `π = 426880·√10005·Q/T`, evaluated in integers with 20 guard
-digits that are truncated away, so the retained digits are the
-correctly truncated decimal expansion.
-
-OpenMP tasks are spawned only above a grain size scaled to the
-problem and thread count, the split point is weighted (right terms
-have larger operands), the four independent merge multiplications
-near the root run as tasks, and tasks are spawned only
-only down to a depth based on the thread count, so small runs do not
-pay task-scheduling overhead and large runs do not create far more
-tasks than threads. Individual GMP multiplications are
-single-threaded, so the largest merges near the root of the tree are
-a serial bottleneck: expect sub-linear speedup, especially at
-moderate digit counts where decimal conversion also matters.
-
-## Building
-
-Dependencies: gfortran with OpenMP, and GMP (`libgmp-dev` on
-Debian/Ubuntu).
-
-```sh
-sudo apt-get install gfortran libgmp-dev
-make            # or: gfortran -O2 -fopenmp -o pi_parallel pi_parallel.f90 -lgmp
-make test       # known-digit tests, serial and parallel
+```bash
+./target/release/pi_parallel 1000
+./target/release/pi_parallel 1000000 --threads 4 --output pi-1m.txt
 ```
 
-The GMP interface declares `mpz_t` as a `bind(c)` type mirroring
-GMP's `__mpz_struct` layout (two `int`s and a pointer). GMP provides
-no Fortran binding, so this is ABI-dependent; it is correct for the
-usual Linux builds where `mp_size_t` is `int`.
+## Measured performance
+
+On the development VM (shared vCPUs, release build), 1,000,000 digits:
+
+| Threads | Splitting | Finalisation | Conversion | Total |
+|--------:|----------:|-------------:|-----------:|------:|
+| 1 | 0.44 s | 0.13 s | 0.11 s | 0.68 s |
+| 4 | 0.30 s | 0.14 s | 0.11 s | 0.54 s |
+
+Serial and parallel output are byte-identical. Finalisation (square
+root and division) and decimal conversion are single GMP calls and remain
+serial, which bounds the parallel speedup at large digit counts.
 
 ## Verification
 
-`make test` checks 100, 1,000 and 10,000 decimal places against a
-fixture generated independently with mpmath, at 1 and 4 threads,
-checks serial and parallel output are byte-identical, and checks
-`--output` and invalid-input handling. CI builds with
-`-Wall -Wextra -Werror`, runs the tests, and smoke-tests a
-100,000-digit run.
+`cargo test --release` runs:
 
-Measured on the development VM (4 vCPUs, gfortran 13.3, GMP 6.3):
+- known digits at 100 / 1,000 / 10,000 places against a fixture generated
+  independently with mpmath;
+- serial vs parallel (4 and 3 threads) full-output equality at 100,000
+  digits, above the serial threshold so the parallel paths genuinely run;
+- CLI rejection cases, atomic output / no-overwrite behaviour, and the
+  RAM-cap refusal.
 
-| Digits | Threads | Total | Binary splitting | Peak RSS |
-|--------|---------|-------|------------------|----------|
-| 100,000 | 1 | 0.034 s | 0.020 s | ~11 MiB |
-| 100,000 | 4 | 0.045 s | 0.021 s | ~12 MiB |
-| 1,000,000 | 1 | 0.645 s | 0.408 s | ~14 MiB |
-| 1,000,000 | 4 | 0.582 s | 0.331 s | ~18 MiB |
+CI additionally runs `cargo fmt --check` and
+`cargo clippy -- -D warnings`, plus a 100,000-digit smoke test checked
+against the fixture prefix.
 
-Serial and parallel output were byte-identical at both sizes, and
-the 100,000-digit output matched mpmath independently. Parallel
-speedup is modest, as expected: the largest GMP merges, the square
-root/division and decimal conversion are serial. Runs beyond
-1,000,000 digits have not been verified here; the RAM cap estimate
-(40+ bytes/digit) is deliberately far above the measured peak
-(~18 bytes/digit at 1,000,000 digits including runtime overhead,
-though bytes/digit may grow mildly at much larger sizes as tree
-depth and conversion workspace increase, which the scaled estimate
-allows for), so the cap is a conservative guard rail rather than a
-tight bound. A `--force` run that exhausts memory will abort in
-GMP/Fortran allocation rather than fail cleanly.
+## Limits
+
+- Verified to 1,000,000 digits; larger runs are unverified.
+- Guard-digit truncation is standard practice, not a formal proof.
+- The RAM cap is an estimate, not a guarantee; `--force` runs can still
+  exhaust memory, and GMP aborts on allocation failure.
+- Linux is the tested platform (the RAM cap reads `/proc/meminfo` and
+  warns if it is unavailable).
 
 ## Licence
 
