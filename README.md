@@ -25,6 +25,7 @@ decimal conversion) go to stderr. `--quiet` suppresses them.
 | `--output FILE`, `-o FILE` | Write digits to FILE instead of stdout |
 | `--threads N` | OpenMP thread count (default: `OMP_NUM_THREADS` or core count) |
 | `--force` | Override the RAM-aware digit cap |
+| `--overwrite` | Replace an existing `--output` file (refused otherwise) |
 | `--quiet` | Suppress timings |
 | `--help`, `-h` | Usage text |
 
@@ -32,10 +33,11 @@ decimal conversion) go to stderr. `--quiet` suppresses them.
 
 The program reads `MemAvailable` from `/proc/meminfo` and refuses
 digit counts estimated to need more than 40% of available memory,
-at a conservative estimate of 32 bytes per digit covering the
+at a conservative estimate of 40+ bytes per digit (scaled up
+for very large requests) covering the
 P/Q/T tree, merge temporaries, the square root, the final division
 and decimal conversion. `--force` overrides the cap. On systems
-without `/proc/meminfo` no cap is applied.
+without `/proc/meminfo` a warning is printed and no cap is applied.
 
 Note that "as many digits as fit in RAM" is not the default: free
 memory is not the same as safely available memory, and a run that
@@ -57,7 +59,10 @@ Then `π = 426880·√10005·Q/T`, evaluated in integers with 20 guard
 digits that are truncated away, so the retained digits are the
 correctly truncated decimal expansion.
 
-OpenMP tasks are spawned only for ranges of more than 32 terms and
+OpenMP tasks are spawned only above a grain size scaled to the
+problem and thread count, the split point is weighted (right terms
+have larger operands), the four independent merge multiplications
+near the root run as tasks, and tasks are spawned only
 only down to a depth based on the thread count, so small runs do not
 pay task-scheduling overhead and large runs do not create far more
 tasks than threads. Individual GMP multiplications are
@@ -104,10 +109,13 @@ the 100,000-digit output matched mpmath independently. Parallel
 speedup is modest, as expected: the largest GMP merges, the square
 root/division and decimal conversion are serial. Runs beyond
 1,000,000 digits have not been verified here; the RAM cap estimate
-(32 bytes/digit) is deliberately far above the measured peak
+(40+ bytes/digit) is deliberately far above the measured peak
 (~18 bytes/digit at 1,000,000 digits including runtime overhead,
-less at larger sizes where overhead amortises), so the cap is a
-conservative guard rail rather than a tight bound.
+though bytes/digit may grow mildly at much larger sizes as tree
+depth and conversion workspace increase, which the scaled estimate
+allows for), so the cap is a conservative guard rail rather than a
+tight bound. A `--force` run that exhausts memory will abort in
+GMP/Fortran allocation rather than fail cleanly.
 
 ## Licence
 

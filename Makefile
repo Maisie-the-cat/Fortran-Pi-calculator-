@@ -12,7 +12,15 @@ pi_parallel: pi_parallel.f90
 test: pi_parallel
 	./tests/run_tests.sh
 
-clean:
-	rm -f pi_parallel *.o *.mod
+# Optional native build (not portable; do not distribute the binary).
+native: pi_parallel.f90
+	$(FC) -O3 -march=native -Wall -Wextra $(OMPFLAGS) -o pi_parallel $< $(LDLIBS)
 
-.PHONY: all test clean
+sanitise: pi_parallel.f90
+	$(FC) -O1 -g -Wall -Wextra -fsanitize=address,undefined $(OMPFLAGS) -o pi_parallel_san $< $(LDLIBS)
+	OMP_NUM_THREADS=4 ./pi_parallel_san 1000 --quiet > /dev/null
+
+clean:
+	rm -f pi_parallel pi_parallel_san *.o *.mod
+
+.PHONY: all test clean native sanitise

@@ -12,7 +12,7 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install gfortran and GMP
         run: |
           sudo apt-get update
@@ -24,5 +24,7 @@ jobs:
       - name: Larger run smoke test
         run: |
           ./pi_parallel 100000 --output /tmp/pi-100k.txt
-          wc -c /tmp/pi-100k.txt
-          head -c 60 /tmp/pi-100k.txt; echo
+          test "$(wc -c < /tmp/pi-100k.txt)" = "100003"
+          head -c 10002 /tmp/pi-100k.txt > /tmp/pi-prefix.txt
+          printf '\n' >> /tmp/pi-prefix.txt
+          cmp /tmp/pi-prefix.txt tests/pi_digits_10000.txt
