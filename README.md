@@ -1,34 +1,114 @@
 # Parallel Pi Calculator
 
-A high-performance Fortran program that computes as many digits of π (pi)
-as will fit in your system's available RAM, using all available CPU cores.
+A Fortran program that computes π (pi) to a requested number of
+decimal places using the **Chudnovsky algorithm** with **binary
+splitting**, arbitrary-precision arithmetic from **GMP**, and
+**OpenMP tasks** for parallelism.
 
-## Overview
+## Usage
 
-This program uses the **Chudnovsky algorithm** combined with **Binary
-Splitting** to compute π to millions of decimal places. The computation
-is parallelized across all available CPU cores using **OpenMP tasks**,
-and arbitrary-precision arithmetic is provided by the **GNU Multiple
-Precision (GMP)** library.
+```sh
+make
+./pi_parallel                 # 10,000 decimal places (default)
+./pi_parallel 100000          # 100,000 decimal places
+./pi_parallel 1000000 --output pi.txt --threads 8
+OMP_NUM_THREADS=4 ./pi_parallel 50000
+```
 
-The program automatically detects how much free RAM is available, estimates
-the maximum number of digits that can be computed within 40% of that memory,
-performs the multi-threaded calculation, and reports the results including
-total digit count and elapsed time.
+Digits are written to stdout (or `--output FILE`) as `3.1415...`;
+phase timings (binary splitting, square root + final division,
+decimal conversion) go to stderr. `--quiet` suppresses them.
+
+| Option | Meaning |
+|--------|---------|
+| `digits` | Decimal places to compute (default 10,000) |
+| `--output FILE`, `-o FILE` | Write digits to FILE instead of stdout |
+| `--threads N` | OpenMP thread count (default: `OMP_NUM_THREADS` or core count) |
+| `--force` | Override the RAM-aware digit cap |
+| `--quiet` | Suppress timings |
+| `--help`, `-h` | Usage text |
+
+## RAM-aware cap
+
+The program reads `MemAvailable` from `/proc/meminfo` and refuses
+digit counts estimated to need more than 40% of available memory,
+at a conservative estimate of 32 bytes per digit covering the
+P/Q/T tree, merge temporaries, the square root, the final division
+and decimal conversion. `--force` overrides the cap. On systems
+without `/proc/meminfo` no cap is applied.
+
+Note that "as many digits as fit in RAM" is not the default: free
+memory is not the same as safely available memory, and a run that
+starts swapping or is OOM-killed produces nothing. Ask for the
+digit count you want; the cap is a guard rail, not a target.
 
 ## Algorithm
 
-The Chudnovsky series (discovered in 1988) is one of the fastest known
-algorithms for computing π, converging at approximately **14.18 digits per
-term**. It is the same algorithm used in most world-record π calculations.
+The Chudnovsky series converges at about **14.181647462 digits per
+term**. Binary splitting evaluates the series as a divide-and-conquer
+tree of (P, Q, T) triples:
 
-Binary splitting converts the series sum into a divide-and-conquer tree of
-triple merges (P, Q, T), reducing overall complexity to **O(n log² n)**.
-Each recursive branch is dispatched as an independent OpenMP task.
+- leaf `a = 0`: `P = Q = 1`, `T = 13591409`
+- leaf `a > 0`: `P = (6a-5)(2a-1)(6a-1)`,
+  `Q = a³ · 640320³/24`, `T = (-1)^a · P · (13591409 + 545140134a)`
+- merge: `P = P₁P₂`, `Q = Q₁Q₂`, `T = Q₂T₁ + P₁T₂`
 
-## Dependencies
+Then `π = 426880·√10005·Q/T`, evaluated in integers with 20 guard
+digits that are truncated away, so the retained digits are the
+correctly truncated decimal expansion.
 
-| Dependency | Purpose |
-|------------|---------|
-| GNU Fortran (gfortran) 5.0+ | Compiler with OpenMP support |
-| GMP (libgmp) 5.0+ | Arbitrary-precision arithmetic |
+OpenMP tasks are spawned only for ranges of more than 32 terms and
+only down to a depth based on the thread count, so small runs do not
+pay task-scheduling overhead and large runs do not create far more
+tasks than threads. Individual GMP multiplications are
+single-threaded, so the largest merges near the root of the tree are
+a serial bottleneck: expect sub-linear speedup, especially at
+moderate digit counts where decimal conversion also matters.
+
+## Building
+
+Dependencies: gfortran with OpenMP, and GMP (`libgmp-dev` on
+Debian/Ubuntu).
+
+```sh
+sudo apt-get install gfortran libgmp-dev
+make            # or: gfortran -O2 -fopenmp -o pi_parallel pi_parallel.f90 -lgmp
+make test       # known-digit tests, serial and parallel
+```
+
+The GMP interface declares `mpz_t` as a `bind(c)` type mirroring
+GMP's `__mpz_struct` layout (two `int`s and a pointer). GMP provides
+no Fortran binding, so this is ABI-dependent; it is correct for the
+usual Linux builds where `mp_size_t` is `int`.
+
+## Verification
+
+`make test` checks 100, 1,000 and 10,000 decimal places against a
+fixture generated independently with mpmath, at 1 and 4 threads,
+checks serial and parallel output are byte-identical, and checks
+`--output` and invalid-input handling. CI builds with
+`-Wall -Wextra -Werror`, runs the tests, and smoke-tests a
+100,000-digit run.
+
+Measured on the development VM (4 vCPUs, gfortran 13.3, GMP 6.3):
+
+| Digits | Threads | Total | Binary splitting | Peak RSS |
+|--------|---------|-------|------------------|----------|
+| 100,000 | 1 | 0.034 s | 0.020 s | ~11 MiB |
+| 100,000 | 4 | 0.045 s | 0.021 s | ~12 MiB |
+| 1,000,000 | 1 | 0.645 s | 0.408 s | ~14 MiB |
+| 1,000,000 | 4 | 0.582 s | 0.331 s | ~18 MiB |
+
+Serial and parallel output were byte-identical at both sizes, and
+the 100,000-digit output matched mpmath independently. Parallel
+speedup is modest, as expected: the largest GMP merges, the square
+root/division and decimal conversion are serial. Runs beyond
+1,000,000 digits have not been verified here; the RAM cap estimate
+(32 bytes/digit) is deliberately far above the measured peak
+(~18 bytes/digit at 1,000,000 digits including runtime overhead,
+less at larger sizes where overhead amortises), so the cap is a
+conservative guard rail rather than a tight bound.
+
+## Licence
+
+GPL-3.0-only. See [LICENSE](LICENSE).
