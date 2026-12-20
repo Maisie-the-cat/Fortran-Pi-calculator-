@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gfortran and GMP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran libgmp-dev
+      - name: Build with warnings
+        run: make FFLAGS="-O2 -Wall -Wextra -Werror"
+      - name: Known-digit tests (serial and parallel)
+        run: make test
+      - name: Larger run smoke test
+        run: |
+          ./pi_parallel 100000 --output /tmp/pi-100k.txt
+          wc -c /tmp/pi-100k.txt
+          head -c 60 /tmp/pi-100k.txt; echo
