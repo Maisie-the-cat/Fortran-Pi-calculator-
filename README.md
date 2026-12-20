@@ -34,9 +34,12 @@ sudo apt-get install libgmp-dev   # Debian/Ubuntu
 cargo build --locked --release
 ```
 
-On macOS, `brew install gmp` provides GMP; CI tests macOS 14 as well
-as Ubuntu 24.04 x86-64 and ARM64. Windows is untested (system GMP
-there is not straightforward).
+On macOS, `brew install gmp` provides GMP, but macOS is not
+CI-tested: a macOS job was added in December 2026 and GitHub
+cancelled it immediately with no runner assigned, so it was removed
+rather than left permanently red. Windows is likewise untested
+(system GMP there is not straightforward). CI runs on Ubuntu 24.04
+x86-64 and ARM64.
 
 ## Usage
 
@@ -123,7 +126,7 @@ CI additionally runs `cargo fmt --check` (cargo fmt takes no
 `--locked` flag; every other cargo step uses it) and
 `cargo clippy --locked --release --all-targets -- -D warnings`, a
 100,000-digit smoke test checked against the fixture prefix, ARM64
-and macOS jobs, a Rust 1.85 MSRV job (clippy and tests), and
+a Rust 1.85 MSRV job (clippy and tests), and
 `cargo audit` against the locked dependencies. Dependabot watches
 Cargo and GitHub Actions weekly.
 
@@ -133,7 +136,8 @@ Cargo and GitHub Actions weekly.
 - Guard-digit truncation is standard practice, not a formal proof.
 - The RAM cap is an estimate, not a guarantee; `--force` runs can still
   exhaust memory, and GMP aborts on allocation failure.
-- Linux (x86-64 and ARM64) and macOS are CI-tested; Windows is not.
+- Linux (x86-64 and ARM64) is CI-tested; macOS and Windows are not
+  (see Build above for the cancelled macOS job).
   Where available memory cannot be determined the RAM cap is not
   applied and a warning is printed even with `--quiet`.
 
