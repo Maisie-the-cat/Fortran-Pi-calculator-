@@ -34,10 +34,10 @@ sudo apt-get install libgmp-dev   # Debian/Ubuntu
 cargo build --locked --release
 ```
 
-On macOS, `brew install gmp` provides GMP. A macOS 14 CI job is
-included, but GitHub cancelled it immediately with no runner
-assigned on repeated attempts in December 2026, so macOS remains
-unverified until a runner is assigned and the job passes. Windows
+On macOS, `brew install gmp` provides GMP. A macOS 14 CI job was
+tried, but GitHub cancelled it immediately with no runner
+assigned on repeated attempts in December 2026, so the job was
+removed and macOS remains unverified. Windows
 is likewise untested (system GMP there is not straightforward).
 The passing CI jobs run on Ubuntu 24.04 x86-64 and ARM64.
 
@@ -137,7 +137,7 @@ Cargo and GitHub Actions weekly.
 - The RAM cap is an estimate, not a guarantee; `--force` runs can still
   exhaust memory, and GMP aborts on allocation failure.
 - Linux (x86-64 and ARM64) is CI-tested; macOS and Windows are not
-  (see Build above for the cancelled macOS job).
+  (see Build above for the removed macOS job).
   Where available memory cannot be determined the RAM cap is not
   applied and a warning is printed even with `--quiet`.
 
