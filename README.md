@@ -34,12 +34,12 @@ sudo apt-get install libgmp-dev   # Debian/Ubuntu
 cargo build --locked --release
 ```
 
-On macOS, `brew install gmp` provides GMP, but macOS is not
-CI-tested: a macOS job was added in December 2026 and GitHub
-cancelled it immediately with no runner assigned, so it was removed
-rather than left permanently red. Windows is likewise untested
-(system GMP there is not straightforward). CI runs on Ubuntu 24.04
-x86-64 and ARM64.
+On macOS, `brew install gmp` provides GMP. A macOS 14 CI job is
+included, but GitHub cancelled it immediately with no runner
+assigned on repeated attempts in December 2026, so macOS remains
+unverified until a runner is assigned and the job passes. Windows
+is likewise untested (system GMP there is not straightforward).
+The passing CI jobs run on Ubuntu 24.04 x86-64 and ARM64.
 
 ## Usage
 
